@@ -56,7 +56,7 @@ jobs:
           canary="$RUNNER_TEMP/opengrep-canary"
           install -d "$canary/go" "$canary/js"
           printf 'package main\n\nimport "crypto/tls"\n\nfunc config() *tls.Config { return &tls.Config{} }\n' > "$canary/go/canary.go"
-          printf 'const https = require("https");\nfunction bad(x) { https.get(x, { rejectUnauthorized: false }); return eval(x); }\n' > "$canary/js/canary.js"
+          printf 'const crypto = require("crypto");\nfunction bad(k, iv, ct) { const d = crypto.createDecipheriv("aes-256-gcm", k, iv); return d.update(ct); }\n' > "$canary/js/canary.js"
           for lang_dir in "$canary/go" "$canary/js"; do
             status=0
             timeout 120 opengrep scan "${configs[@]}" --error --strict --quiet "$lang_dir" > /dev/null || status=$?

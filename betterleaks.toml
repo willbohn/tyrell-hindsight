@@ -1,0 +1,14 @@
+# Retain the embedded rules. Match only the single synthetic HTTPS credential-stripping test line.
+filter = '''
+finding.rule_id == "generic-credential-uri" &&
+(
+  (attributes["path"] in ["test/features.mjs", "./test/features.mjs"] &&
+   crypto.sha256(trim(finding.line)) == "948b74a5b6c80509e1a817d4cd72a7ea681ce0c5e1caa7b00265f69635e858f0") ||
+  (attributes["resource"] == "git.patch_content" &&
+   attributes["git.blob_sha"] == "54e1ac88a7be240a42aad3f76501e622c9dd504d" &&
+   attributes["path"] == "test/features.mjs")
+)
+'''
+
+[extend]
+useDefault = true

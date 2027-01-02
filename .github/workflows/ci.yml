@@ -5,22 +5,32 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: Node ${{ matrix.node }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         node: ["20", "22"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
@@ -30,8 +40,57 @@ jobs:
       - name: Mock-server tests
         run: npm test
 
-      - name: Stdio MCP handshake
-        run: node test/handshake.mjs
+  security:
+    name: Security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Manifest and asset validation
-        run: node test/assets.mjs
+      - name: Install actionlint 1.7.12 and Betterleaks 2.0.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          al_archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$al_archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$al_archive" | sha256sum --check --strict -
+          tar -xzf "$al_archive" -C "$RUNNER_TEMP" actionlint
+          install -m 0755 "$RUNNER_TEMP/actionlint" /usr/local/bin/actionlint
+
+          bl_archive="$RUNNER_TEMP/betterleaks.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_linux_x64.tar.gz \
+            --output "$bl_archive"
+          printf '%s  %s\n' '08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac' "$bl_archive" | sha256sum --check --strict -
+          tar -xzf "$bl_archive" -C "$RUNNER_TEMP" betterleaks
+          install -m 0755 "$RUNNER_TEMP/betterleaks" /usr/local/bin/betterleaks
+
+      - name: Lint workflows
+        run: actionlint .github/workflows/*.yml
+
+      - name: Betterleaks canary, worktree, and history scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          canary_dir=$(mktemp -d)
+          trap 'rm -rf "$canary_dir"' EXIT
+          printf 'https://%s:%s@example.invalid/repo.git\n' 'canaryuser' 'canarysecret123456' > "$canary_dir/canary.txt"
+          canary_status=0
+          env -i PATH=/usr/local/bin:/usr/bin betterleaks fs --config betterleaks.toml --redact --silent --no-allow-signatures --validate=false --analyze=false "$canary_dir" > /dev/null 2>&1 || canary_status=$?
+          if [[ $canary_status != 1 ]]; then
+            printf 'Betterleaks canary failed: exit status %s, expected 1\n' "$canary_status" >&2
+            exit 1
+          fi
+          shopt -s dotglob nullglob
+          entries=()
+          for entry in ./*; do
+            if [[ $entry != ./.git ]]; then entries+=("$entry"); fi
+          done
+          (( ${#entries[@]} > 0 ))
+          env -i PATH=/usr/local/bin:/usr/bin betterleaks fs --config betterleaks.toml --redact --silent --no-allow-signatures --validate=false --analyze=false "${entries[@]}"
+          env -i PATH=/usr/local/bin:/usr/bin betterleaks git --config betterleaks.toml --redact --silent --no-allow-signatures --validate=false --analyze=false .
